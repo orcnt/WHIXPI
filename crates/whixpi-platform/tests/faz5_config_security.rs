@@ -67,7 +67,9 @@ fn spawn_isolated_portable_probe(
     let current = std::env::current_exe()?;
     let exe_name = current.file_name().ok_or("current_exe missing file name")?;
     let staged_exe = stage.path().join(exe_name);
-    fs::copy(&current, &staged_exe)?;
+    if fs::hard_link(&current, &staged_exe).is_err() {
+        fs::copy(&current, &staged_exe)?;
+    }
 
     if create_flag {
         fs::write(stage.path().join("portable.flag"), b"")?;
@@ -76,10 +78,34 @@ fn spawn_isolated_portable_probe(
         fs::create_dir_all(stage.path().join("data"))?;
     }
 
-    let output = Command::new(&staged_exe)
-        .args(["--exact", test_name, "--nocapture"])
-        .env(CHILD_ENV_KEY, mode)
-        .output()?;
+    let mut cmd = Command::new(&staged_exe);
+    cmd.args(["--exact", test_name, "--nocapture"])
+        .env(CHILD_ENV_KEY, mode);
+    let mut last_err = None;
+    let mut output_opt = None;
+    for attempt in 0..16 {
+        match cmd.output() {
+            Ok(out) => {
+                output_opt = Some(out);
+                break;
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::ExecutableFileBusy && attempt < 15 => {
+                last_err = Some(err);
+                std::thread::sleep(std::time::Duration::from_millis(25));
+            }
+            Err(err) => return Err(err.into()),
+        }
+    }
+    let output = match output_opt {
+        Some(out) => out,
+        None => {
+            return Err(last_err
+                .unwrap_or_else(|| {
+                    std::io::Error::new(std::io::ErrorKind::ExecutableFileBusy, "busy")
+                })
+                .into());
+        }
+    };
 
     if !output.status.success() {
         let stdout = String::from_utf8_lossy(&output.stdout);

@@ -27,23 +27,57 @@ fn prepare_portable_binary(
         .file_name()
         .ok_or("missing binary file name")?;
     let copied_bin = root.join(bin_name);
-    fs::copy(WHIXPI_BIN, &copied_bin)?;
+    if fs::hard_link(WHIXPI_BIN, &copied_bin).is_err() {
+        fs::copy(WHIXPI_BIN, &copied_bin)?;
+    }
     let cfg_dir = root.join("data").join("config");
     fs::create_dir_all(&cfg_dir)?;
     fs::write(cfg_dir.join("security.toml"), security_toml)?;
     Ok(copied_bin)
 }
 
+fn spawn_with_etxtbsy_retry(cmd: &mut Command) -> std::io::Result<std::process::Child> {
+    let mut last_err = None;
+    for attempt in 0..16 {
+        match cmd.spawn() {
+            Ok(child) => return Ok(child),
+            Err(err) if err.kind() == std::io::ErrorKind::ExecutableFileBusy && attempt < 15 => {
+                last_err = Some(err);
+                std::thread::sleep(std::time::Duration::from_millis(25));
+            }
+            Err(err) => return Err(err),
+        }
+    }
+    Err(last_err
+        .unwrap_or_else(|| std::io::Error::new(std::io::ErrorKind::ExecutableFileBusy, "busy")))
+}
+
+fn output_with_etxtbsy_retry(cmd: &mut Command) -> std::io::Result<Output> {
+    let mut last_err = None;
+    for attempt in 0..16 {
+        match cmd.output() {
+            Ok(out) => return Ok(out),
+            Err(err) if err.kind() == std::io::ErrorKind::ExecutableFileBusy && attempt < 15 => {
+                last_err = Some(err);
+                std::thread::sleep(std::time::Duration::from_millis(25));
+            }
+            Err(err) => return Err(err),
+        }
+    }
+    Err(last_err
+        .unwrap_or_else(|| std::io::Error::new(std::io::ErrorKind::ExecutableFileBusy, "busy")))
+}
+
 fn run_mcp_session(
     bin_path: &Path,
     requests: &[Value],
 ) -> Result<Vec<Value>, Box<dyn std::error::Error>> {
-    let mut child = Command::new(bin_path)
-        .arg("mcp")
+    let mut cmd = Command::new(bin_path);
+    cmd.arg("mcp")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()?;
+        .stderr(Stdio::piped());
+    let mut child = spawn_with_etxtbsy_retry(&mut cmd)?;
 
     {
         let stdin = child.stdin.as_mut().ok_or("failed to open child stdin")?;
@@ -603,9 +637,9 @@ fn cli_config_set_blocks_security_keys_with_exit_code_three() -> TestResult {
         dir.path(),
         "security_version = 1\nmcp_enabled = false\nallowed_roots = []\n",
     )?;
-    let output = Command::new(bin)
-        .args(["config", "set", "mcp_allow_update_apply", "true", "--json"])
-        .output()?;
+    let mut cmd = Command::new(bin);
+    cmd.args(["config", "set", "mcp_allow_update_apply", "true", "--json"]);
+    let output = output_with_etxtbsy_retry(&mut cmd)?;
     assert_eq!(output.status.code(), Some(3));
     let stdout = String::from_utf8_lossy(&output.stdout);
     let err: Value = serde_json::from_str(&stdout)?;
