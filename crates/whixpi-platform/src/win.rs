@@ -345,6 +345,10 @@ mod imp {
         }
     }
 
+    impl Drop for ExecutionKeepAwake {
+        fn drop(&mut self) {}
+    }
+
     #[derive(Debug)]
     pub struct EngineMutexGuard {
         _private: (),
@@ -385,6 +389,10 @@ mod imp {
         pub fn assign_process(&self, _child: &std::process::Child) -> Result<()> {
             Ok(())
         }
+    }
+
+    impl Drop for ChildJobObject {
+        fn drop(&mut self) {}
     }
 }
 

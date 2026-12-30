@@ -8,7 +8,10 @@ targets = [
 [advisories]
 version = 2
 yanked = "warn"
-ignore = []
+ignore = [
+    # No security vulnerability (unmaintained notice only); migrate chrono -> jiff/time in v1.1.
+    "RUSTSEC-2026-0543",
+]
 
 [licenses]
 version = 2

@@ -8,13 +8,16 @@ const MAX_OUTPUT_STEM_CHARS: usize = 120;
 
 #[cfg(windows)]
 const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+#[cfg(any(windows, test))]
 const IO_REPARSE_TAG_CLOUD: u32 = 0x9000_001A;
+#[cfg(any(windows, test))]
 const IO_REPARSE_TAG_CLOUD_MASK: u32 = 0x0000_F000;
 
 /// Returns `true` ONLY for Microsoft Cloud Files placeholder reparse tags (OneDrive / iCloud /
 /// Dropbox Files On-Demand: `IO_REPARSE_TAG_CLOUD..=IO_REPARSE_TAG_CLOUD_F`).
 /// Symlinks (`0xA000000C`), NTFS junctions/mount points (`0xA0000003`), and all unknown tags
 /// return `false` (fail closed).
+#[cfg(any(windows, test))]
 #[must_use]
 const fn is_allowed_cloud_reparse_tag(tag: u32) -> bool {
     (tag & !IO_REPARSE_TAG_CLOUD_MASK) == IO_REPARSE_TAG_CLOUD
@@ -97,6 +100,7 @@ struct AuthorizedRoot {
     canonical_path: PathBuf,
     dir: Dir,
     comparable_components: Vec<String>,
+    raw_comparable_components: Vec<String>,
 }
 
 /// Capability-based filesystem boundary guard backed by `cap-std >= 4.0.3`
@@ -141,10 +145,12 @@ impl AllowedRootsGuard {
                     WhixpiError::SecurityViolation("failed to open allowed root handle".to_string())
                 })?;
             let comparable_components = path_comparable_components(&canonical_path);
+            let raw_comparable_components = path_comparable_components(path);
             opened.push(AuthorizedRoot {
                 canonical_path,
                 dir,
                 comparable_components,
+                raw_comparable_components,
             });
         }
         Ok(Self { roots: opened })
@@ -164,7 +170,7 @@ impl AllowedRootsGuard {
 
         if path.is_absolute() {
             for root in &self.roots {
-                if let Some(rel) = strip_root_prefix(path, &root.comparable_components) {
+                if let Some(rel) = strip_root_prefix_for_authorized_root(path, root) {
                     if rel.as_os_str().is_empty() {
                         return Err(WhixpiError::InvalidInput(
                             "input path must point to a file, not a root directory".to_string(),
@@ -228,7 +234,7 @@ impl AllowedRootsGuard {
 
         if path.is_absolute() {
             for root in &self.roots {
-                if let Some(rel) = strip_root_prefix(path, &root.comparable_components) {
+                if let Some(rel) = strip_root_prefix_for_authorized_root(path, root) {
                     return verify_output_dir_under_root(root, &rel);
                 }
             }
@@ -707,40 +713,87 @@ fn strip_root_prefix(candidate: &Path, root_components: &[String]) -> Option<Pat
     Some(rel)
 }
 
+fn strip_root_prefix_for_authorized_root(
+    candidate: &Path,
+    root: &AuthorizedRoot,
+) -> Option<PathBuf> {
+    if let Some(rel) = strip_root_prefix(candidate, &root.comparable_components) {
+        return Some(rel);
+    }
+    if let Some(rel) = strip_root_prefix(candidate, &root.raw_comparable_components) {
+        return Some(rel);
+    }
+
+    // Handle asymmetric root aliases (e.g. Windows 8.3 short path `C:\Users\RUNNER~1\...`
+    // against canonical `C:\Users\runneradmin\...`) strictly at the root-depth prefix.
+    // The relative tail inside the root is NEVER canonicalized here so every symlink/junction
+    // inside the root is still caught by `cap-std` traversal.
+    let cand_raw: Vec<Component<'_>> = candidate
+        .components()
+        .filter(|c| !matches!(c, Component::CurDir))
+        .collect();
+    if cand_raw.len() < root.comparable_components.len() {
+        return None;
+    }
+    let mut prefix = PathBuf::new();
+    for comp in &cand_raw[..root.comparable_components.len()] {
+        prefix.push(comp.as_os_str());
+    }
+    let prefix_meta = std::fs::symlink_metadata(&prefix).ok()?;
+    if is_symlink_or_reparse_point(&prefix, &prefix_meta) {
+        return None;
+    }
+    let prefix_canon = dunce::canonicalize(&prefix).ok()?;
+    if path_comparable_components(&prefix_canon) != root.comparable_components {
+        return None;
+    }
+    let mut rel = PathBuf::new();
+    for comp in &cand_raw[root.comparable_components.len()..] {
+        rel.push(comp.as_os_str());
+    }
+    Some(rel)
+}
+
 fn is_within_comparable_root(candidate: &Path, root_components: &[String]) -> bool {
     strip_root_prefix(candidate, root_components).is_some()
 }
 
 fn is_symlink_or_reparse_point(path: &Path, meta: &std::fs::Metadata) -> bool {
-    if meta.file_type().is_symlink() {
-        return true;
-    }
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
+        if meta.file_type().is_symlink() {
+            return true;
+        }
         if (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
             return !query_windows_reparse_tag(path).is_some_and(is_allowed_cloud_reparse_tag);
         }
+        false
     }
     #[cfg(not(windows))]
-    let _ = path;
-    false
+    {
+        let _ = path;
+        meta.file_type().is_symlink()
+    }
 }
 
 fn is_cap_symlink_or_reparse(path: &Path, meta: &cap_std::fs::Metadata) -> bool {
-    if meta.file_type().is_symlink() {
-        return true;
-    }
     #[cfg(windows)]
     {
         use cap_std::fs::MetadataExt;
+        if meta.file_type().is_symlink() {
+            return true;
+        }
         if (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
             return !query_windows_reparse_tag(path).is_some_and(is_allowed_cloud_reparse_tag);
         }
+        false
     }
     #[cfg(not(windows))]
-    let _ = path;
-    false
+    {
+        let _ = path;
+        meta.file_type().is_symlink()
+    }
 }
 
 #[cfg(test)]
@@ -787,5 +840,89 @@ mod f1_security_tests {
 
         let other_drive = Path::new(r"\\?\D:\Users\Demo\Media\sub\deep_file.mp4");
         assert!(!is_within_comparable_root(other_drive, &root_components));
+    }
+
+    #[cfg(windows)]
+    #[allow(unsafe_code)]
+    #[test]
+    fn windows_short_path_and_canonical_root_interoperate_safely()
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
+        use std::ffi::{OsStr, OsString};
+        use std::os::windows::ffi::{OsStrExt, OsStringExt};
+
+        unsafe extern "system" {
+            fn GetShortPathNameW(
+                lpsz_long_path: *const u16,
+                lpsz_short_path: *mut u16,
+                cch_buffer: u32,
+            ) -> u32;
+        }
+
+        let base = tempfile::tempdir()?;
+        let long_root = base.path().join("Long Allowed Folder Name");
+        std::fs::create_dir_all(&long_root)?;
+        let media = long_root.join("sample.wav");
+        std::fs::write(&media, b"RIFF")?;
+        let out_sub = long_root.join("out_dir");
+
+        let wide: Vec<u16> = OsStr::new(long_root.as_os_str())
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        let needed = unsafe { GetShortPathNameW(wide.as_ptr(), std::ptr::null_mut(), 0) };
+        let short_root = if needed > 1 {
+            let mut buf = vec![0u16; needed as usize];
+            let written = unsafe { GetShortPathNameW(wide.as_ptr(), buf.as_mut_ptr(), needed) };
+            if written > 0 && (written as usize) < buf.len() {
+                buf.truncate(written as usize);
+                PathBuf::from(OsString::from_wide(&buf))
+            } else {
+                long_root.clone()
+            }
+        } else {
+            long_root.clone()
+        };
+
+        // 1. Guard configured with short root accepts both short-path and long-path inputs/outputs.
+        let guard_short = AllowedRootsGuard::new(&[short_root.to_string_lossy().into_owned()])?;
+        assert!(
+            guard_short
+                .verify_input_path(&short_root.join("sample.wav"))
+                .is_ok()
+        );
+        assert!(guard_short.verify_input_path(&media).is_ok());
+        assert!(
+            guard_short
+                .verify_output_dir(&short_root.join("out_dir"))
+                .is_ok()
+        );
+        assert!(guard_short.verify_output_dir(&out_sub).is_ok());
+
+        // 2. Guard configured with canonical long root also accepts short-path inputs/outputs.
+        let canon_root = dunce::canonicalize(&long_root)?;
+        let guard_long = AllowedRootsGuard::new(&[canon_root.to_string_lossy().into_owned()])?;
+        assert!(
+            guard_long
+                .verify_input_path(&short_root.join("sample.wav"))
+                .is_ok()
+        );
+        assert!(
+            guard_long
+                .verify_output_dir(&short_root.join("out_dir"))
+                .is_ok()
+        );
+
+        // 3. Outside file remains rejected under both guards.
+        let outside = base.path().join("outside.wav");
+        std::fs::write(&outside, b"RIFF")?;
+        assert!(matches!(
+            guard_short.verify_input_path(&outside),
+            Err(WhixpiError::PathOutsideAllowedRoots)
+        ));
+        assert!(matches!(
+            guard_long.verify_input_path(&outside),
+            Err(WhixpiError::PathOutsideAllowedRoots)
+        ));
+        Ok(())
     }
 }

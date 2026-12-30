@@ -20,10 +20,10 @@ name: Release
 # - Top-level permissions are strictly contents: read.
 # - Only the isolated publish-release job (which runs no build scripts) requests contents: write.
 
+# Manual trigger until the offline Minisign key ceremony configures
+# `MINISIGN_SECRET_KEY` and `WHIXPI_MINISIGN_PUBKEY` (re-enable `push: tags: ["v*"]`
+# once automated signed releases are active so manual releases are never overwritten).
 on:
-  push:
-    tags:
-      - "v*"
   workflow_dispatch:
     inputs:
       dry_run:

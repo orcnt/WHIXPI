@@ -1,0 +1,10 @@
+# Keep LF line endings across all platforms (prevents CRLF breaks in embedded Markdown/tests).
+* text=auto eol=lf
+*.bat text eol=crlf
+*.cmd text eol=crlf
+*.png binary
+*.ico binary
+*.icns binary
+*.woff2 binary
+*.ttf binary
+*.wav binary

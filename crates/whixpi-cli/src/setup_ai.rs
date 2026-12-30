@@ -153,7 +153,8 @@ pub fn export_skill(target: &Path) -> Result<PathBuf> {
         }
         target.to_path_buf()
     };
-    write_text_atomic(&dest, CANONICAL_SKILL_MD)?;
+    let normalized = CANONICAL_SKILL_MD.replace("\r\n", "\n");
+    write_text_atomic(&dest, &normalized)?;
     Ok(dest)
 }
 
@@ -200,7 +201,7 @@ mod tests {
     #[test]
     fn embedded_skill_has_valid_frontmatter_and_exports_without_bom()
     -> std::result::Result<(), Box<dyn std::error::Error>> {
-        let md = embedded_skill_md();
+        let md = embedded_skill_md().replace("\r\n", "\n");
         assert!(md.starts_with("---\n"));
         assert!(md.contains("\nname: whixpi\n"));
         assert!(md.contains("\ndescription: "));
@@ -211,7 +212,9 @@ mod tests {
         let written = export_skill(dir.path())?;
         let bytes = std::fs::read(&written)?;
         assert!(!bytes.starts_with(&[0xEF, 0xBB, 0xBF]));
-        assert!(String::from_utf8(bytes)?.contains("whixpi_query_transcript"));
+        let exported = String::from_utf8(bytes)?;
+        assert!(!exported.contains("\r\n"));
+        assert!(exported.contains("whixpi_query_transcript"));
         Ok(())
     }
 
