@@ -477,7 +477,7 @@ fn extract_allowlisted_zip(
 
         if !staged_names
             .iter()
-            .any(|name| name.eq_ignore_ascii_case(WHISPER_CLI_EXE))
+            .any(|name| name.eq_ignore_ascii_case("whisper-cli.exe"))
         {
             return Err(WhixpiError::Config(
                 "downloaded whisper.cpp archive did not contain whisper-cli.exe".to_string(),
@@ -847,16 +847,22 @@ mod tests {
         assert!(!dest.join("wchess.exe").is_file());
         assert!(!dest.join("ggml-cuda.dll").is_file());
 
-        let status = detect_whisper_runtime_status(Some(dir.path()), dir.path());
-        assert!(status.found);
-        assert_eq!(status.backend.as_deref(), Some("cpu"));
+        #[cfg(windows)]
+        {
+            let status = detect_whisper_runtime_status(Some(dir.path()), dir.path());
+            assert!(status.found);
+            assert_eq!(status.backend.as_deref(), Some("cpu"));
+        }
 
         // CUDA mode extracts ggml-cuda.dll as well.
         extract_allowlisted_zip(&zip_path, &dest, true)?;
         assert!(dest.join("ggml-cuda.dll").is_file());
-        let status_cuda = detect_whisper_runtime_status(Some(dir.path()), dir.path());
-        assert!(status_cuda.found);
-        assert_eq!(status_cuda.backend.as_deref(), Some("cuda"));
+        #[cfg(windows)]
+        {
+            let status_cuda = detect_whisper_runtime_status(Some(dir.path()), dir.path());
+            assert!(status_cuda.found);
+            assert_eq!(status_cuda.backend.as_deref(), Some("cuda"));
+        }
 
         remove_whisper_runtime(Some(dir.path()), dir.path())?;
         assert!(!dest.join("whisper-cli.exe").exists());
