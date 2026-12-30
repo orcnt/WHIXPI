@@ -467,12 +467,18 @@ fn run_command_with_timeout(
     })
 }
 
-/// Returns only the safe file basename (never a full local directory path).
+/// Returns only the safe file basename (never a full local directory path,
+/// stripping both POSIX `/` and Windows `\` separators across platforms).
 #[must_use]
 pub(crate) fn safe_file_name(path: &Path) -> String {
-    path.file_name()
-        .map(|name| name.to_string_lossy().into_owned())
-        .unwrap_or_default()
+    let raw = path.to_string_lossy();
+    let trimmed = raw.trim_end_matches(['/', '\\']);
+    let tail = trimmed.rsplit(['/', '\\']).next().unwrap_or_default();
+    if tail.is_empty() || tail.ends_with(':') {
+        String::new()
+    } else {
+        tail.to_string()
+    }
 }
 
 /// Maps a backend source tag to one of the contract-allowed non-path labels.
