@@ -1,0 +1,52 @@
+name: Özellik Önerisi / Feature Request
+description: WHIXPI için yeni bir özellik veya geliştirme önerin / Propose a new feature or improvement for WHIXPI.
+title: "[feat]: "
+labels: ["enhancement"]
+body:
+  - type: dropdown
+    id: area
+    attributes:
+      label: İlgili Alan / Area
+      options:
+        - ASR / Hizalama / VAD
+        - NLP / Zamanlama (Chronos / Miller)
+        - Dışa Aktarım / DMM schema 1.0
+        - Masaüstü Arayüzü (Svelte 5)
+        - CLI / stdio MCP
+        - Model Kataloğu / Lisans
+        - Güvenlik / Loglama
+        - Belge / CI
+    validations:
+      required: true
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: Çözmek İstediğiniz Sorun / Problem
+      description: Hangi gerçek kullanım ihtiyacını veya kısıtı çözmeye çalışıyoruz?
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Önerilen Çözüm / Proposed Solution
+    validations:
+      required: true
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Değerlendirilen Alternatifler / Alternatives Considered
+    validations:
+      required: false
+
+  - type: checkboxes
+    id: invariants
+    attributes:
+      label: Mimari Uyumluluk / Architectural Fit
+      options:
+        - label: Bu öneri sıfır telemetri ve sıfır dinleme portu ilkeleriyle uyumludur. / Compatible with zero telemetry and zero open ports.
+          required: true
+        - label: Yeni bir model öneriyorsam lütfen bunun yerine `model_request.yml` şablonunu kullanın. / If proposing a model, consider `model_request.yml` instead.
+          required: false

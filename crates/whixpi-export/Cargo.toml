@@ -1,0 +1,21 @@
+[package]
+name = "whixpi-export"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "DMM schema 1.0 contract writer and multi-format exporters (SRT, VTT, ASS karaoke, LRC, TXT, Markdown, DOCX, ODT) for WHIXPI."
+
+[lints]
+workspace = true
+
+[dependencies]
+csv.workspace = true
+quick-xml.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+whixpi-core.workspace = true
+zip.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

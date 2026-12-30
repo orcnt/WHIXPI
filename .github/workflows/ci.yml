@@ -1,0 +1,281 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  contracts:
+    name: SSOT contracts (SKILL.md 17 tools, configs)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Verify SKILL.md 17-tool SSOT and config invariants
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json, pathlib, re, sys
+
+          mcp_rs = pathlib.Path("crates/whixpi-cli/src/mcp.rs").read_text(encoding="utf-8")
+          m = re.search(
+              r"pub fn tool_definitions\(\)\s*->\s*Value\s*\{([\s\S]*?)^\}",
+              mcp_rs,
+              re.MULTILINE,
+          )
+          if not m:
+              sys.exit("ERROR: tool_definitions() not found in crates/whixpi-cli/src/mcp.rs")
+
+          rust_tools = re.findall(r'"name":\s*"(whixpi_[a-z0-9_]+)"', m.group(1))
+          rust_set = set(rust_tools)
+          if len(rust_tools) != len(rust_set):
+              sys.exit(f"ERROR: duplicate tool names in mcp.rs: {rust_tools}")
+          if len(rust_set) != 17:
+              sys.exit(
+                  f"ERROR: expected 17 MCP tools in mcp.rs, found {len(rust_set)}: {sorted(rust_set)}"
+              )
+
+          skill_md = pathlib.Path("integrations/skill/SKILL.md").read_text(encoding="utf-8")
+          skill_tools = set(re.findall(r"`(whixpi_[a-z0-9_]+)\b", skill_md))
+          missing = sorted(rust_set - skill_tools)
+          extra = sorted(skill_tools - rust_set)
+          if missing or extra:
+              sys.exit(f"ERROR: SKILL.md SSOT drift! missing={missing} extra={extra}")
+          print(f"OK: SKILL.md matches mcp.rs SSOT ({len(rust_set)}/17 tools).")
+
+          for tmpl in sorted(pathlib.Path("integrations/templates").glob("*.json")):
+              json.loads(tmpl.read_text(encoding="utf-8"))
+          print("OK: integration templates are valid JSON.")
+
+          tauri_conf = json.loads(
+              pathlib.Path("apps/whixpi-desktop/src-tauri/tauri.conf.json").read_text(
+                  encoding="utf-8"
+              )
+          )
+          assert tauri_conf["app"]["withGlobalTauri"] is False, "withGlobalTauri must be false"
+          assert (
+              tauri_conf["plugins"]["updater"]["requireSignedVersion"] is True
+          ), "requireSignedVersion must be true"
+          assert (
+              tauri_conf["plugins"]["updater"]["allowDowngrades"] is False
+          ), "allowDowngrades must be false"
+          print("OK: tauri.conf.json security invariants verified.")
+          PY
+
+  rust-workspace:
+    name: Rust workspace (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest, macos-latest]
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}/target
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Install Rust 1.101.0
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.101.0"
+          components: rustfmt, clippy
+
+      - name: Cache Cargo dependencies and artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+
+      - name: Check formatting (workspace)
+        if: matrix.os == 'windows-latest'
+        run: cargo fmt --all -- --check
+
+      - name: Run Clippy (workspace)
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Run workspace tests
+        run: cargo test --workspace --locked
+
+  frontend:
+    name: Desktop frontend (i18n parity, check, build)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: apps/whixpi-desktop
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: apps/whixpi-desktop/package-lock.json
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Verify tr.ts and en.ts key parity
+        shell: bash
+        run: |
+          set -euo pipefail
+          node - <<'JS'
+          const fs = require('node:fs');
+          function extractObj(src, varName) {
+            const re = new RegExp('export const ' + varName + '(?:\\s*:\\s*[^=]+)?\\s*=\\s*\\{');
+            const m = re.exec(src);
+            if (!m) throw new Error('Could not locate export const ' + varName);
+            const start = m.index + m[0].length - 1;
+            let i = start, depth = 0, quote = null;
+            while (i < src.length) {
+              const c = src[i];
+              if (quote) {
+                if (c === '\\') { i += 2; continue; }
+                if (c === quote) quote = null;
+              } else if (c === '/' && src[i + 1] === '/') {
+                while (i < src.length && src[i] !== '\n') i++;
+                continue;
+              } else if (c === '/' && src[i + 1] === '*') {
+                const end = src.indexOf('*/', i + 2);
+                if (end === -1) throw new Error('Unterminated block comment in ' + varName);
+                i = end + 2;
+                continue;
+              } else if (c === '"' || c === "'" || c === '`') {
+                quote = c;
+              } else if (c === '{') {
+                depth++;
+              } else if (c === '}') {
+                depth--;
+                if (depth === 0) return src.slice(start, i + 1);
+              }
+              i++;
+            }
+            throw new Error('Unbalanced braces in ' + varName);
+          }
+          function collectKeys(filePath, varName) {
+            const src = fs.readFileSync(filePath, 'utf8');
+            const obj = new Function('return (' + extractObj(src, varName) + ');')();
+            const keys = [], empties = [];
+            function walk(o, prefix) {
+              for (const [k, v] of Object.entries(o)) {
+                const kp = prefix ? prefix + '.' + k : k;
+                if (v && typeof v === 'object' && !Array.isArray(v)) walk(v, kp);
+                else {
+                  keys.push(kp);
+                  if (typeof v !== 'string' || !v.trim()) empties.push(kp);
+                }
+              }
+            }
+            walk(obj, '');
+            return { keys: keys.sort(), empties };
+          }
+          const tr = collectKeys('src/lib/i18n/tr.ts', 'tr');
+          const en = collectKeys('src/lib/i18n/en.ts', 'en');
+          const trSet = new Set(tr.keys);
+          const enSet = new Set(en.keys);
+          const onlyTr = tr.keys.filter((k) => !enSet.has(k));
+          const onlyEn = en.keys.filter((k) => !trSet.has(k));
+          if (tr.keys.length === 0 || onlyTr.length || onlyEn.length || tr.empties.length || en.empties.length) {
+            console.error(JSON.stringify({ trCount: tr.keys.length, enCount: en.keys.length, onlyTr, onlyEn, emptyTr: tr.empties, emptyEn: en.empties }, null, 2));
+            process.exit(1);
+          }
+          console.log(`OK: tr.ts <-> en.ts key parity (${tr.keys.length}/${en.keys.length} keys, 0 empty, 0 diff).`);
+          JS
+
+      - name: Run i18n, XSS, CDN, and Svelte checks
+        run: npm run check
+
+      - name: Build frontend bundle
+        run: npm run build
+
+      - name: Upload built frontend dist
+        uses: actions/upload-artifact@v4
+        with:
+          name: whixpi-frontend-dist
+          path: apps/whixpi-desktop/dist
+          if-no-files-found: error
+          retention-days: 1
+
+  tauri-desktop:
+    name: Tauri desktop (${{ matrix.os }})
+    needs: frontend
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest, macos-latest]
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}/apps/whixpi-desktop/src-tauri/target
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Install Linux Tauri system dependencies
+        if: matrix.os == 'ubuntu-latest'
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libwebkit2gtk-4.1-dev \
+            libappindicator3-dev \
+            librsvg2-dev \
+            patchelf \
+            libxdo-dev \
+            libssl-dev
+
+      - name: Download built frontend dist
+        uses: actions/download-artifact@v4
+        with:
+          name: whixpi-frontend-dist
+          path: apps/whixpi-desktop/dist
+
+      - name: Install Rust 1.101.0
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.101.0"
+          components: rustfmt, clippy
+
+      - name: Cache Tauri Cargo dependencies and artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: apps/whixpi-desktop/src-tauri -> target
+          cache-on-failure: true
+
+      - name: Check formatting (src-tauri)
+        if: matrix.os == 'windows-latest'
+        run: cargo fmt --manifest-path apps/whixpi-desktop/src-tauri/Cargo.toml -- --check
+
+      - name: Run Clippy (src-tauri)
+        run: cargo clippy --manifest-path apps/whixpi-desktop/src-tauri/Cargo.toml --all-targets -- -D warnings
+
+      - name: Run tests (src-tauri)
+        run: cargo test --manifest-path apps/whixpi-desktop/src-tauri/Cargo.toml --locked

@@ -1,0 +1,21 @@
+[package]
+name = "whixpi-audio"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Media probing, Symphonia native decoding, 5.1 center-channel downmixing, rubato resampling, and safe FFmpeg fallback for WHIXPI."
+
+[lints]
+workspace = true
+
+[dependencies]
+dunce.workspace = true
+rubato.workspace = true
+serde_json.workspace = true
+symphonia.workspace = true
+whixpi-core.workspace = true
+whixpi-platform.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

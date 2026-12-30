@@ -1,0 +1,44 @@
+[package]
+name = "whixpi-cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "Unified CLI, GUI stdio IPC engine, and 6-switch stdio MCP server for WHIXPI."
+
+[[bin]]
+name = "whixpi"
+path = "src/main.rs"
+
+[lints]
+workspace = true
+
+[dependencies]
+whixpi-core.workspace = true
+whixpi-platform.workspace = true
+whixpi-log.workspace = true
+whixpi-security.workspace = true
+whixpi-models.workspace = true
+whixpi-audio.workspace = true
+whixpi-vad.workspace = true
+whixpi-nlp.workspace = true
+whixpi-timing.workspace = true
+whixpi-export.workspace = true
+whixpi-asr.workspace = true
+whixpi-align.workspace = true
+whixpi-vocal.workspace = true
+whixpi-diarize.workspace = true
+clap.workspace = true
+ort.workspace = true
+tokio.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+schemars.workspace = true
+tracing.workspace = true
+chrono.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

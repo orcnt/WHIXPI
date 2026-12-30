@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "whixpi": {
+      "command": "C:\\Path\\To\\WHIXPI\\whixpi.exe",
+      "args": ["mcp"]
+    }
+  }
+}

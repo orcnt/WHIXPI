@@ -1,0 +1,19 @@
+[package]
+name = "whixpi-asr"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "ASR engines (ONNX Parakeet TDT, GGML whisper.cpp/transcribe_cpp subprocess runner, Smith-Waterman chunk stitcher) for WHIXPI."
+
+[lints]
+workspace = true
+
+[dependencies]
+dunce.workspace = true
+ort.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+unicode-normalization.workspace = true
+whixpi-core.workspace = true
+whixpi-platform.workspace = true

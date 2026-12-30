@@ -1,0 +1,317 @@
+name: Security
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  schedule:
+    - cron: "17 6 * * 1"
+  workflow_dispatch:
+
+concurrency:
+  group: security-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  cargo-deny:
+    name: Supply chain & licenses (cargo deny)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Install cargo-deny
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-deny
+
+      - name: Guard deny.toml against copyleft allowlist drift
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import re, sys, tomllib
+          with open("deny.toml", "rb") as f:
+              data = tomllib.load(f)
+          allow = data.get("licenses", {}).get("allow", [])
+          forbidden = re.compile(r"\b(GPL|AGPL|LGPL|SSPL|CPAL)\b", re.IGNORECASE)
+          bad = [lic for lic in allow if forbidden.search(lic)]
+          if bad:
+              print(f"ERROR: Copyleft license(s) present in deny.toml allowlist: {bad}")
+              sys.exit(1)
+          print(f"OK: deny.toml allowlist ({len(allow)} entries) contains no GPL/AGPL/LGPL/SSPL/CPAL.")
+          PY
+
+      - name: Run cargo deny check (workspace Cargo.lock)
+        run: cargo deny --locked --manifest-path Cargo.toml --config deny.toml check licenses bans advisories sources
+
+      - name: Run cargo deny check (src-tauri Cargo.lock)
+        run: cargo deny --locked --manifest-path apps/whixpi-desktop/src-tauri/Cargo.toml --config deny.toml check licenses bans advisories sources
+
+  cargo-audit:
+    name: Rust advisories (cargo audit)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Install cargo-audit
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-audit
+
+      - name: Audit root Cargo.lock
+        run: cargo audit --file Cargo.lock
+
+      - name: Audit src-tauri Cargo.lock
+        run: cargo audit --file apps/whixpi-desktop/src-tauri/Cargo.lock
+
+  npm-audit:
+    name: Frontend runtime advisories (npm audit --omit=dev)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: apps/whixpi-desktop
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: apps/whixpi-desktop/package-lock.json
+
+      - name: Run npm audit (runtime dependencies only)
+        run: npm audit --omit=dev
+
+  policy-guardrails:
+    name: Zero-telemetry, ORT, XSS, artifacts, and workflow guardrails
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Reject committed model weights, pickle files, and signing keys
+        shell: bash
+        run: |
+          set -euo pipefail
+          forbidden=$(git ls-files | grep -Ei '\.(pt|pth|pkl|pickle|ckpt|onnx|onnx_data|gguf|safetensors|minisig|pfx|p12)$' || true)
+          if [ -n "$forbidden" ]; then
+            echo "ERROR: Forbidden model weight, pickle artifact, or key file tracked in git:"
+            echo "$forbidden"
+            exit 1
+          fi
+          echo "OK: No model weights, pickle artifacts, or signing keys tracked in git."
+
+      - name: Reject telemetry opt-in regressions
+        shell: bash
+        run: |
+          set -euo pipefail
+          hits=$(grep -RInE 'with_telemetry\(\s*true\s*\)' crates apps/whixpi-desktop/src apps/whixpi-desktop/src-tauri/src || true)
+          if [ -n "$hits" ]; then
+            echo "ERROR: Telemetry opt-in detected:"
+            echo "$hits"
+            exit 1
+          fi
+          echo "OK: No with_telemetry(true) calls found."
+
+      - name: Reject ort::init( calls, bundled ORT features, and {@html} usages
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import pathlib, re, sys
+
+          def strip_rust_comments(src: str) -> str:
+              out = []
+              i = 0
+              n = len(src)
+              while i < n:
+                  c = src[i]
+                  nxt = src[i + 1] if i + 1 < n else ""
+                  if c == "/" and nxt == "/":
+                      while i < n and src[i] != "\n":
+                          i += 1
+                      continue
+                  if c == "/" and nxt == "*":
+                      depth = 1
+                      i += 2
+                      while i < n and depth > 0:
+                          if src[i] == "/" and i + 1 < n and src[i + 1] == "*":
+                              depth += 1
+                              i += 2
+                          elif src[i] == "*" and i + 1 < n and src[i + 1] == "/":
+                              depth -= 1
+                              i += 2
+                          else:
+                              if src[i] == "\n":
+                                  out.append("\n")
+                              i += 1
+                      continue
+                  if c == "r" and (nxt == '"' or nxt == "#"):
+                      j = i + 1
+                      hashes = 0
+                      while j < n and src[j] == "#":
+                          hashes += 1
+                          j += 1
+                      if j < n and src[j] == '"':
+                          out.append('""')
+                          j += 1
+                          end_tok = '"' + ("#" * hashes)
+                          end_idx = src.find(end_tok, j)
+                          if end_idx == -1:
+                              break
+                          out.append("\n" * src[j:end_idx].count("\n"))
+                          i = end_idx + len(end_tok)
+                          continue
+                  if c == '"':
+                      out.append('""')
+                      i += 1
+                      while i < n:
+                          if src[i] == "\\":
+                              i += 2
+                              continue
+                          if src[i] == "\n":
+                              out.append("\n")
+                          if src[i] == '"':
+                              i += 1
+                              break
+                          i += 1
+                      continue
+                  if c == "'" and (i + 2 < n and (src[i + 1] == "\\" or src[i + 2] == "'")):
+                      if src[i + 1] == "\\":
+                          end = src.find("'", i + 2)
+                          if end != -1 and end - i <= 10:
+                              i = end + 1
+                              out.append("''")
+                              continue
+                      else:
+                          i += 3
+                          out.append("''")
+                          continue
+                  out.append(c)
+                  i += 1
+              return "".join(out)
+
+          ort_hits = []
+          for root in (pathlib.Path("crates"), pathlib.Path("apps/whixpi-desktop/src-tauri/src")):
+              for p in sorted(root.rglob("*.rs")):
+                  cleaned = strip_rust_comments(p.read_text(encoding="utf-8"))
+                  for lineno, line in enumerate(cleaned.splitlines(), 1):
+                      if re.search(r"\bort::init\s*\(", line):
+                          ort_hits.append(f"{p}:{lineno}: {line.strip()}")
+          if ort_hits:
+              sys.exit("ERROR: Forbidden ort::init( call(s) detected:\n" + "\n".join(ort_hits))
+          print("OK: 0 ort::init( calls found in Rust sources (comments stripped).")
+
+          manifest_hits = []
+          for p in [pathlib.Path("Cargo.toml")] + sorted(pathlib.Path("crates").rglob("Cargo.toml")) + [pathlib.Path("apps/whixpi-desktop/src-tauri/Cargo.toml")]:
+              raw = p.read_text(encoding="utf-8")
+              for lineno, line in enumerate(raw.splitlines(), 1):
+                  code = line.split("#", 1)[0]
+                  if re.search(r"\b(download-binaries|copy-dylibs)\b", code):
+                      manifest_hits.append(f"{p}:{lineno}: {line.strip()}")
+          if manifest_hits:
+              sys.exit("ERROR: Forbidden ORT bundling feature detected:\n" + "\n".join(manifest_hits))
+          print("OK: 0 download-binaries / copy-dylibs ORT features found in Cargo manifests.")
+
+          html_hits = []
+          for p in sorted(pathlib.Path("apps/whixpi-desktop/src").rglob("*.svelte")):
+              raw = p.read_text(encoding="utf-8")
+              cleaned = re.sub(r"<!--[\s\S]*?-->", lambda m: "\n" * m.group(0).count("\n"), raw)
+              cleaned = re.sub(r"/\*[\s\S]*?\*/", lambda m: "\n" * m.group(0).count("\n"), cleaned)
+              for lineno, line in enumerate(cleaned.splitlines(), 1):
+                  if re.search(r"\{@html\b", line):
+                      html_hits.append(f"{p}:{lineno}: {line.strip()}")
+          if html_hits:
+              sys.exit("ERROR: Forbidden {@html} usage detected:\n" + "\n".join(html_hits))
+          print("OK: 0 {@html} usages found in Svelte components (comments stripped).")
+          PY
+
+      - name: Audit GitHub Actions workflow permissions
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import pathlib, sys
+          try:
+              import yaml
+          except ImportError:
+              print("ERROR: PyYAML is required for workflow permissions audit.")
+              sys.exit(1)
+
+          errors = []
+          wf_dir = pathlib.Path(".github/workflows")
+          files = sorted(list(wf_dir.glob("*.yml")) + list(wf_dir.glob("*.yaml")))
+          if not files:
+              errors.append("No workflow files found under .github/workflows.")
+
+          for path in files:
+              data = yaml.safe_load(path.read_text(encoding="utf-8"))
+              if not isinstance(data, dict):
+                  errors.append(f"{path}: invalid top-level YAML mapping")
+                  continue
+              triggers = data.get("on", data.get(True, {}))
+              if isinstance(triggers, dict) and "pull_request_target" in triggers:
+                  errors.append(f"{path}: forbidden pull_request_target trigger")
+              perms = data.get("permissions")
+              if perms != {"contents": "read"}:
+                  errors.append(f"{path}: top-level permissions must be {{contents: read}}, got {perms!r}")
+              jobs = data.get("jobs", {})
+              if not isinstance(jobs, dict):
+                  errors.append(f"{path}: missing or invalid jobs mapping")
+                  continue
+              for job_name, job in jobs.items():
+                  if not isinstance(job, dict):
+                      continue
+                  jperms = job.get("permissions")
+                  if jperms is None:
+                      continue
+                  if jperms == "write-all":
+                      errors.append(f"{path} job {job_name}: forbidden write-all")
+                  elif isinstance(jperms, dict):
+                      for scope, level in jperms.items():
+                          if level == "write":
+                              allowed = (
+                                  path.name == "release.yml"
+                                  and job_name == "publish-release"
+                                  and scope == "contents"
+                              )
+                              if not allowed:
+                                  errors.append(
+                                      f"{path} job {job_name}: unexpected write permission {scope}: {level}"
+                                  )
+                  else:
+                      errors.append(f"{path} job {job_name}: unsupported permissions value {jperms!r}")
+                  for step in job.get("steps", []) or []:
+                      if isinstance(step, dict) and str(step.get("uses", "")).startswith("actions/checkout@"):
+                          with_map = step.get("with") or {}
+                          if with_map.get("persist-credentials") is not False:
+                              errors.append(
+                                  f"{path} job {job_name}: checkout step must set persist-credentials: false"
+                              )
+
+          if errors:
+              for e in errors:
+                  print(f"ERROR: {e}")
+              sys.exit(1)
+          print(f"OK: Audited {len(files)} workflow files; least-privilege permissions verified.")
+          PY

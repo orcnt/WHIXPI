@@ -1,0 +1,19 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "Strict least-privilege capability for WHIXPI main window. Only event listeners, open file/folder dialog, and allowlisted external URL opener are permitted; no raw fs, shell, http, updater, or window-state JS permissions are granted.",
+  "windows": ["main"],
+  "permissions": [
+    "core:event:allow-listen",
+    "core:event:allow-unlisten",
+    "dialog:allow-open",
+    {
+      "identifier": "opener:allow-open-url",
+      "allow": [
+        { "url": "https://github.com/orcnt/WHIXPI/**" },
+        { "url": "https://huggingface.co/**" },
+        { "url": "https://www.nvidia.com/en-us/agreements/**" }
+      ]
+    }
+  ]
+}

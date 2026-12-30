@@ -1,0 +1,61 @@
+WHIXPI
+Copyright (c) 2026 Alparslan Orçun Tarhan and WHIXPI Contributors
+
+WHIXPI source code is licensed under the MIT License (see LICENSE).
+
+This software includes or links unmodified third-party crates and frontend
+packages licensed under permissive open-source licenses (MIT, Apache-2.0,
+Apache-2.0 WITH LLVM-exception, BSD-3-Clause, ISC, Zlib, Unicode-3.0, BSL-1.0,
+BlueOak-1.0.0, 0BSD) and file-level reciprocal MPL-2.0 crate dependencies
+totaling 21 unmodified MPL-2.0 crates on Windows (6 crate families):
+  - symphonia 0.6.1 (16 crates)
+  - option-ext 0.2.0 (1 crate)
+  - cssparser 0.38.0 (1 crate)
+  - cssparser-macros 0.7.1 (1 crate)
+  - dtoa-short 0.3.5 (1 crate)
+  - selectors 0.41.0 (1 crate)
+(plus build-only dev package lightningcss 1.33.0 and its 11 optional platform
+binaries). Full dependency counts, SPDX expressions, and attributions are
+maintained in THIRD_PARTY_NOTICES.md.
+
+WHIXPI's source repository does NOT embed AI model weights, FFmpeg binaries, or
+proprietary GPU SDK DLLs (CUDA, cuBLAS, cuDNN, DirectML.dll).
+
+Windows distribution notice (ONNX Runtime):
+  - Windows Setup and Portable release packages include the official Microsoft
+    ONNX Runtime binary (`onnxruntime.dll`), licensed under the MIT License
+    (Copyright (c) Microsoft Corporation, https://github.com/microsoft/onnxruntime),
+    downloaded and SHA-256 verified during packaging. It is NOT embedded in
+    this source repository and is loaded dynamically via `ort` (`load-dynamic`).
+
+Optional AI models downloaded locally by the user directly from upstream
+repositories remain governed exclusively by their respective upstream licenses
+(see MODEL_LICENSES.md and THIRD_PARTY_NOTICES.md):
+  - snakers4/silero-vad v6.2 (`silero-vad-v6.2`, MIT)
+  - ozankaraali/qitv-asr-tr-parakeet (`qitv-asr-tr-parakeet`, CC-BY-4.0;
+    modified from nvidia/parakeet-tdt-0.6b-v3, CC-BY-4.0)
+  - turkish-sa-asr/bitig-large-v1.0 (`bitig-large-v1.0-q5_0`, Apache-2.0;
+    base model openai/whisper-large-v3, MIT / HF card Apache-2.0; per upstream
+    Common Voice 27 / Mozilla Data Collective NOTICE, outputs should be
+    disclosed as machine-generated)
+  - SajayR/omniasr-ctc-300m-forced-aligner (`omniasr-ctc-300m-int8`, Apache-2.0;
+    quantized derivative of Meta omniASR-CTC-300M, Apache-2.0)
+  - facebookresearch/demucs v4 (`demucs-v4-mit`, MIT; currently PENDING_SHA256 /
+    fail-closed in v1.0.0 and not downloadable)
+  - nizarcan/parakeet-unified-tr-en-0.6b (`nizarcan-parakeet-tr-en-0.6b`,
+    optional, Yellow Badge — NVIDIA Open Model License Agreement, 2025-10-24,
+    subject to NVIDIA Trustworthy AI Terms; NOT covered by WHIXPI's MIT license.
+    Note: WHIXPI does not redistribute these weights; any third party
+    redistributing them must include the NVIDIA agreement and the notice:
+    "Licensed by NVIDIA Corporation under the NVIDIA Open Model License".)
+
+Optional external runtimes (not bundled in this repository or default installers):
+  - ggml-org/whisper.cpp b5907 (MIT): optionally downloaded on explicit human GUI
+    action from official GitHub Releases with exact byte-size and SHA-256
+    verification (`whisper-bin-x64.zip` pure MIT CPU build, or
+    `whisper-bin-win-cuda-12.4.0-x64.zip` on NVIDIA GPUs, which includes
+    upstream NVIDIA CUDA 12.4 runtime DLLs — `cudart64_12.dll`, `cublas64_12.dll`,
+    `cublaslt64_12.dll`, `nvrtc64_120_0.dll`, `nvrtc-builtins64_124.dll`,
+    `nvblas64_12.dll` — governed by NVIDIA's upstream license terms).
+  - transcribe.cpp (MIT) and user-installed FFmpeg (LGPL-2.1+ or GPL-2.0+
+    depending on build; invoked strictly as a separate external CLI process).

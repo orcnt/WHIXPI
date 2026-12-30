@@ -1,0 +1,16 @@
+[package]
+name = "whixpi-align"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "CTC forced alignment (column-pruned edges Rust Viterbi + Display-Preserving Turkish/English phonetic proxy) for WHIXPI."
+
+[lints]
+workspace = true
+
+[dependencies]
+whixpi-core.workspace = true
+ort.workspace = true
+serde_json.workspace = true
+unicode-normalization.workspace = true

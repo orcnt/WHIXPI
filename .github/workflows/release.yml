@@ -1,0 +1,550 @@
+name: Release
+
+# Signing & draft policy:
+# - Official signed releases provide MINISIGN_SECRET_KEY (or TAURI_SIGNING_PRIVATE_KEY),
+#   optional MINISIGN_SECRET_KEY_PASSWORD (or TAURI_SIGNING_PRIVATE_KEY_PASSWORD), and
+#   repository variable WHIXPI_MINISIGN_PUBKEY.
+# - When a signing secret is present:
+#     * Artifacts are signed with Minisign (*.minisig),
+#     * Tauri updater manifest (latest.json + latest.json.minisig) and WHIXPI schema-1.0
+#       manifest (whixpi-release-manifest.json + .minisig) are generated and signed,
+#     * Every .minisig is verified with `minisign -V -H` if WHIXPI_MINISIGN_PUBKEY is set.
+# - When signing secrets are absent (e.g. pre-key-ceremony drafts):
+#     * Set workflow_dispatch input `require_signing: true` to fail closed.
+#     * Otherwise the workflow emits an explicit UNSIGNED DRAFT warning, omits
+#       latest.json / whixpi-release-manifest.json / *.minisig (never emits fake empty
+#       signatures), and still computes SHA256SUMS.txt + SBOMs.
+# - GitHub Releases are ALWAYS created as drafts (`draft: true`) for human approval.
+#
+# Least privilege:
+# - Top-level permissions are strictly contents: read.
+# - Only the isolated publish-release job (which runs no build scripts) requests contents: write.
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Build and verify release artifacts without creating a GitHub Release
+        required: false
+        type: boolean
+        default: true
+      require_signing:
+        description: Fail closed if Minisign signing key or public key variable is absent
+        required: false
+        type: boolean
+        default: false
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build-windows:
+    name: Build, SBOM, verify, and optionally sign Windows release
+    runs-on: windows-latest
+    timeout-minutes: 60
+    outputs:
+      unsigned_draft: ${{ steps.signing-policy.outputs.unsigned_draft }}
+      release_tag: ${{ steps.stage-release.outputs.release_tag }}
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}/target
+      WHIXPI_MINISIGN_PUBKEY: ${{ vars.WHIXPI_MINISIGN_PUBKEY }}
+      GH_REPOSITORY: ${{ github.repository }}
+      GH_REF: ${{ github.ref }}
+      GH_REF_NAME: ${{ github.ref_name }}
+      GH_REF_TYPE: ${{ github.ref_type }}
+      GH_RUN_ID: ${{ github.run_id }}
+      GH_EVENT_NAME: ${{ github.event_name }}
+      INPUT_DRY_RUN: ${{ inputs.dry_run }}
+      INPUT_REQUIRE_SIGNING: ${{ inputs.require_signing }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Evaluate Minisign signing policy
+        id: signing-policy
+        env:
+          HAS_MINISIGN_SECRET: ${{ (secrets.MINISIGN_SECRET_KEY != '' || secrets.TAURI_SIGNING_PRIVATE_KEY != '') && 'true' || 'false' }}
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $hasSecret = ($env:HAS_MINISIGN_SECRET -eq "true")
+          $hasPub = -not [string]::IsNullOrWhiteSpace($env:WHIXPI_MINISIGN_PUBKEY)
+          $requireSigning = ($env:INPUT_REQUIRE_SIGNING -eq "true")
+
+          if ($requireSigning -and (-not $hasSecret -or -not $hasPub)) {
+            Write-Error "require_signing=true requires both MINISIGN_SECRET_KEY (or TAURI_SIGNING_PRIVATE_KEY) and WHIXPI_MINISIGN_PUBKEY."
+            exit 1
+          }
+
+          if ($hasSecret) {
+            "WHIXPI_SIGNING_ENABLED=true" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+            "unsigned_draft=false" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+            if ($hasPub) {
+              Write-Host "Signing policy: Minisign secret and public key configured; artifacts and manifests will be signed and verified."
+            } else {
+              Write-Host "::warning::MINISIGN_SECRET_KEY is set without WHIXPI_MINISIGN_PUBKEY; signatures will be generated but self-verification and Tauri updater pubkey embedding will be skipped."
+            }
+          } else {
+            "WHIXPI_SIGNING_ENABLED=false" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+            "unsigned_draft=true" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+            Write-Host "::warning::UNSIGNED DRAFT BUILD: MINISIGN_SECRET_KEY / TAURI_SIGNING_PRIVATE_KEY not configured. Skipping *.minisig, latest.json, and whixpi-release-manifest.json; do not publish without offline Minisign signing."
+          }
+
+      - name: Install Rust 1.101.0
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.101.0"
+          components: rustfmt, clippy
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: apps/whixpi-desktop/package-lock.json
+
+      - name: Cache Cargo dependencies and artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            . -> target
+            apps/whixpi-desktop/src-tauri -> target
+          cache-on-failure: true
+
+      - name: Install cargo-cyclonedx
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-cyclonedx
+
+      - name: Install minisign
+        if: env.WHIXPI_SIGNING_ENABLED == 'true'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          choco install minisign --no-progress -y
+          minisign -v
+
+      - name: Fetch and SHA-256 verify official Microsoft MIT ONNX Runtime v1.31.1
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $ortCacheDir = Join-Path "${{ runner.temp }}" "ort-cache"
+          $ortRuntimeDir = Join-Path "${{ runner.temp }}" "ort-win-x64"
+          & "${{ github.workspace }}/packaging/scripts/fetch_ort_runtime.ps1" `
+            -CacheDir $ortCacheDir `
+            -OutDir $ortRuntimeDir
+          if (-not (Test-Path -LiteralPath (Join-Path $ortRuntimeDir "onnxruntime.dll") -PathType Leaf)) {
+            throw "Expected onnxruntime.dll missing after fetch_ort_runtime.ps1."
+          }
+          "ORT_CACHE_DIR=$ortCacheDir" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "ORT_RUNTIME_DIR=$ortRuntimeDir" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Verify workspace checks
+        run: |
+          cargo clippy --workspace --all-targets -- -D warnings
+          cargo test --workspace --locked
+
+      - name: Build whixpi.exe (--release)
+        run: cargo build --release --locked -p whixpi-cli
+
+      - name: Build desktop frontend
+        working-directory: apps/whixpi-desktop
+        run: |
+          npm ci
+          npm run check
+          npm run build
+
+      - name: Verify src-tauri checks
+        run: |
+          cargo clippy --manifest-path apps/whixpi-desktop/src-tauri/Cargo.toml --all-targets -- -D warnings
+          cargo test --manifest-path apps/whixpi-desktop/src-tauri/Cargo.toml --locked
+
+      - name: Run NSIS preflight checks
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          & "${{ github.workspace }}/packaging/scripts/build_nsis.ps1" `
+            -RepoRoot "${{ github.workspace }}" `
+            -DesktopAppDir "${{ github.workspace }}/apps/whixpi-desktop" `
+            -CliExe "${{ github.workspace }}/target/release/whixpi.exe" `
+            -CargoTargetDir "${{ github.workspace }}/apps/whixpi-desktop/src-tauri/target" `
+            -OrtRuntimeDir $env:ORT_RUNTIME_DIR `
+            -OrtCacheDir $env:ORT_CACHE_DIR `
+            -PreflightOnly
+
+      - name: Build Tauri v2 desktop binary and NSIS installer (custom-protocol + staged side resources)
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY || secrets.MINISIGN_SECRET_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD || secrets.MINISIGN_SECRET_KEY_PASSWORD }}
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          function Format-TauriUpdaterPubkey {
+            param([Parameter(Mandatory = $true)][string]$Raw)
+            $trimmed = $Raw.Trim()
+            # If already base64-encoded 2-line minisign public key file (Tauri format), preserve it.
+            try {
+              $decoded = [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String($trimmed))
+              if ($decoded.Contains("untrusted comment:")) {
+                return $trimmed
+              }
+            } catch {
+              # Not base64 of a 2-line file; normalize below.
+            }
+            $pubFileText = if ($trimmed.Contains("untrusted comment:")) {
+              $trimmed.TrimEnd() + "`n"
+            } else {
+              $lines = @($trimmed -split "\r?\n" | ForEach-Object { $_.Trim() } | Where-Object { $_ -ne "" })
+              "untrusted comment: minisign public key`n$($lines[$lines.Count - 1])`n"
+            }
+            return [System.Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($pubFileText))
+          }
+
+          $nsisArgs = @{
+            RepoRoot       = "${{ github.workspace }}"
+            DesktopAppDir  = "${{ github.workspace }}/apps/whixpi-desktop"
+            CliExe         = "${{ github.workspace }}/target/release/whixpi.exe"
+            CargoTargetDir = "${{ github.workspace }}/apps/whixpi-desktop/src-tauri/target"
+            OrtRuntimeDir  = $env:ORT_RUNTIME_DIR
+            OrtCacheDir    = $env:ORT_CACHE_DIR
+          }
+          if (-not [string]::IsNullOrWhiteSpace($env:WHIXPI_MINISIGN_PUBKEY) -and -not [string]::IsNullOrWhiteSpace($env:TAURI_SIGNING_PRIVATE_KEY)) {
+            $nsisArgs["CreateUpdaterArtifacts"] = $true
+            $nsisArgs["UpdaterPubkey"] = (Format-TauriUpdaterPubkey -Raw $env:WHIXPI_MINISIGN_PUBKEY)
+          }
+          & "${{ github.workspace }}/packaging/scripts/build_nsis.ps1" @nsisArgs
+          if ($LASTEXITCODE -ne 0) {
+            throw "build_nsis.ps1 failed with exit code $LASTEXITCODE."
+          }
+
+      - name: Generate CycloneDX SBOMs (Rust CLI, Rust desktop, frontend)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $outDir = Join-Path "${{ github.workspace }}" "release-dist"
+          New-Item -ItemType Directory -Force -Path $outDir | Out-Null
+
+          cargo cyclonedx --format json --describe crate --manifest-path crates/whixpi-cli/Cargo.toml --override-filename whixpi-cli-sbom
+          $cliSbom = Get-ChildItem -Path "crates/whixpi-cli" -File -Filter "whixpi-cli-sbom*.json" | Select-Object -First 1
+          if (-not $cliSbom) {
+            throw "Expected CycloneDX SBOM for whixpi-cli was not generated."
+          }
+          Move-Item -Path $cliSbom.FullName -Destination (Join-Path $outDir "sbom-whixpi-cli.cdx.json") -Force
+
+          cargo cyclonedx --format json --describe crate --manifest-path apps/whixpi-desktop/src-tauri/Cargo.toml --override-filename whixpi-desktop-sbom
+          $desktopSbom = Get-ChildItem -Path "apps/whixpi-desktop/src-tauri" -File -Filter "whixpi-desktop-sbom*.json" | Select-Object -First 1
+          if (-not $desktopSbom) {
+            throw "Expected CycloneDX SBOM for whixpi-desktop was not generated."
+          }
+          Move-Item -Path $desktopSbom.FullName -Destination (Join-Path $outDir "sbom-whixpi-desktop.cdx.json") -Force
+
+          Push-Location "apps/whixpi-desktop"
+          try {
+            $npmSbom = npm.cmd sbom --omit=dev --sbom-format cyclonedx
+            if ($LASTEXITCODE -ne 0) {
+              throw "npm sbom failed with exit code $LASTEXITCODE"
+            }
+            [System.IO.File]::WriteAllText(
+              (Join-Path $outDir "sbom-whixpi-frontend.cdx.json"),
+              (($npmSbom -join "`n") + "`n"),
+              (New-Object System.Text.UTF8Encoding($false))
+            )
+          } finally {
+            Pop-Location
+          }
+
+      - name: Stage portable ZIP, NSIS installer, manifests, SHA256SUMS.txt, and Minisign signatures
+        id: stage-release
+        env:
+          MINISIGN_SECRET_KEY: ${{ secrets.MINISIGN_SECRET_KEY || secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          MINISIGN_SECRET_KEY_PASSWORD: ${{ secrets.MINISIGN_SECRET_KEY_PASSWORD || secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+          $isTag = ($env:GH_REF_TYPE -eq "tag")
+          $tag = if ($isTag) { $env:GH_REF_NAME } else { "dev-$($env:GH_RUN_ID)" }
+          $semver = if ($isTag) { $tag.TrimStart('v') } else { "0.0.0-dev.$($env:GH_RUN_ID)" }
+          "release_tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
+          $outDir = Join-Path "${{ github.workspace }}" "release-dist"
+          $stageDir = Join-Path "${{ runner.temp }}" "WHIXPI-portable"
+          $cliExe = Join-Path "${{ github.workspace }}" "target/release/whixpi.exe"
+          $desktopExe = Join-Path "${{ github.workspace }}" "apps/whixpi-desktop/src-tauri/target/release/whixpi-desktop.exe"
+          $zipPath = Join-Path $outDir "whixpi-$tag-x86_64-pc-windows-msvc-portable.zip"
+          $cliReleaseExe = Join-Path $outDir "whixpi-$tag-x86_64-pc-windows-msvc.exe"
+
+          New-Item -ItemType Directory -Force -Path $outDir | Out-Null
+
+          & "${{ github.workspace }}/packaging/scripts/build_portable.ps1" `
+            -RepoRoot "${{ github.workspace }}" `
+            -CliExe $cliExe `
+            -DesktopExe $desktopExe `
+            -OrtRuntimeDir $env:ORT_RUNTIME_DIR `
+            -OrtCacheDir $env:ORT_CACHE_DIR `
+            -OutDir $stageDir `
+            -CreateZip `
+            -ZipPath $zipPath
+
+          Copy-Item -LiteralPath $cliExe -Destination $cliReleaseExe -Force
+
+          $nsisDir = Join-Path "${{ github.workspace }}" "apps/whixpi-desktop/src-tauri/target/release/bundle/nsis"
+          if (-not (Test-Path -LiteralPath $nsisDir -PathType Container)) {
+            throw "NSIS bundle directory not found: $nsisDir"
+          }
+          $nsisFiles = Get-ChildItem -LiteralPath $nsisDir -File | Where-Object { $_.Extension -in @(".exe", ".sig") }
+          if (-not ($nsisFiles | Where-Object { $_.Extension -eq ".exe" })) {
+            throw "No NSIS installer (*.exe) found under: $nsisDir"
+          }
+          foreach ($nf in $nsisFiles) {
+            Copy-Item -LiteralPath $nf.FullName -Destination $outDir -Force
+          }
+
+          $nsisInstaller = Get-ChildItem -LiteralPath $outDir -Filter "*.exe" -File |
+            Where-Object { $_.Name -ne (Split-Path -Leaf $cliReleaseExe) } |
+            Sort-Object Name |
+            Select-Object -First 1
+
+          function Decode-MinisignSecretKey {
+            param([Parameter(Mandatory = $true)][string]$Raw)
+            $trimmed = $Raw.Trim()
+            if ($trimmed.Contains("untrusted comment:")) {
+              return $trimmed + "`n"
+            }
+            try {
+              $decoded = [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String($trimmed))
+              if ($decoded.Contains("untrusted comment:")) {
+                return $decoded.TrimEnd() + "`n"
+              }
+            } catch {
+              # Fall through to raw text if input is not base64-encoded.
+            }
+            return $trimmed + "`n"
+          }
+
+          function Get-MinisignPubkeyLine {
+            param([Parameter(Mandatory = $true)][string]$Raw)
+            $trimmed = $Raw.Trim()
+            if ([string]::IsNullOrWhiteSpace($trimmed)) {
+              throw "WHIXPI_MINISIGN_PUBKEY is empty."
+            }
+            # Unwrap Tauri base64-encoded 2-line minisign public key if provided in that format.
+            if (-not $trimmed.Contains("untrusted comment:")) {
+              try {
+                $decoded = [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String($trimmed))
+                if ($decoded.Contains("untrusted comment:")) {
+                  $trimmed = $decoded.Trim()
+                }
+              } catch {
+                # Already a raw 1-line RW... public key string.
+              }
+            }
+            $lines = @($trimmed -split "\r?\n" | ForEach-Object { $_.Trim() } | Where-Object { $_ -ne "" })
+            if ($lines.Count -eq 0) {
+              throw "WHIXPI_MINISIGN_PUBKEY is empty."
+            }
+            return $lines[$lines.Count - 1]
+          }
+
+          function Invoke-MinisignSign {
+            param(
+              [Parameter(Mandatory = $true)][string]$KeyFile,
+              [Parameter(Mandatory = $true)][string]$InputPath,
+              [Parameter(Mandatory = $true)][string]$SigPath,
+              [string]$Password = ""
+            )
+            # Native C minisign ignores MINISIGN_PASSWORD and reads encrypted-key password from stdin.
+            if (-not [string]::IsNullOrEmpty($Password)) {
+              $Password | minisign -S -s $KeyFile -m $InputPath -x $SigPath
+            } else {
+              minisign -S -s $KeyFile -m $InputPath -x $SigPath
+            }
+            if ($LASTEXITCODE -ne 0) {
+              throw "minisign signing failed for '$InputPath' (exit $LASTEXITCODE)."
+            }
+          }
+
+          function Write-Sha256Sums {
+            param([Parameter(Mandatory = $true)][string]$Dir)
+            $files = Get-ChildItem -LiteralPath $Dir -File |
+              Where-Object { $_.Name -ne "SHA256SUMS.txt" -and $_.Extension -notin @(".sig", ".minisig") } |
+              Sort-Object { $_.Name } -Culture ""
+            $sumLines = New-Object System.Collections.Generic.List[string]
+            foreach ($f in $files) {
+              $hash = (Get-FileHash -LiteralPath $f.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+              $sumLines.Add("$hash  $($f.Name)")
+            }
+            $dest = Join-Path $Dir "SHA256SUMS.txt"
+            [System.IO.File]::WriteAllText($dest, (($sumLines -join "`n") + "`n"), $utf8NoBom)
+            return $dest
+          }
+
+          $signingEnabled = ($env:WHIXPI_SIGNING_ENABLED -eq "true")
+          if ($signingEnabled) {
+            $keyFile = Join-Path "${{ runner.temp }}" "minisign.key"
+            $keyContent = Decode-MinisignSecretKey -Raw $env:MINISIGN_SECRET_KEY
+            [System.IO.File]::WriteAllText($keyFile, $keyContent, $utf8NoBom)
+            $signedPairs = New-Object System.Collections.Generic.List[object]
+
+            try {
+              $pw = if ($null -ne $env:MINISIGN_SECRET_KEY_PASSWORD) { $env:MINISIGN_SECRET_KEY_PASSWORD } else { "" }
+
+              # Sign primary binaries and portable archive.
+              Invoke-MinisignSign -KeyFile $keyFile -InputPath $zipPath -SigPath "$zipPath.minisig" -Password $pw
+              $signedPairs.Add(@{ File = $zipPath; Sig = "$zipPath.minisig" })
+
+              Invoke-MinisignSign -KeyFile $keyFile -InputPath $cliReleaseExe -SigPath "$cliReleaseExe.minisig" -Password $pw
+              $signedPairs.Add(@{ File = $cliReleaseExe; Sig = "$cliReleaseExe.minisig" })
+
+              if ($null -ne $nsisInstaller) {
+                Invoke-MinisignSign -KeyFile $keyFile -InputPath $nsisInstaller.FullName -SigPath "$($nsisInstaller.FullName).minisig" -Password $pw
+                $signedPairs.Add(@{ File = $nsisInstaller.FullName; Sig = "$($nsisInstaller.FullName).minisig" })
+              }
+
+              $pubDate = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
+              $downloadBase = "https://github.com/$($env:GH_REPOSITORY)/releases/download/$tag"
+              $releaseUrl = "https://github.com/$($env:GH_REPOSITORY)/releases/tag/$tag"
+
+              # Tauri v2 updater latest.json (emitted ONLY when a genuine Tauri .sig exists; never fall back to raw 4-line .minisig).
+              if ($null -ne $nsisInstaller) {
+                $tauriSigFile = "$($nsisInstaller.FullName).sig"
+                if (Test-Path -LiteralPath $tauriSigFile -PathType Leaf) {
+                  $updaterSigText = ([System.IO.File]::ReadAllText($tauriSigFile, $utf8NoBom)).Trim()
+                  $latestObj = [ordered]@{
+                    version = $semver
+                    notes = "WHIXPI $tag - see GitHub Release notes and SHA256SUMS.txt."
+                    pub_date = $pubDate
+                    platforms = [ordered]@{
+                      "windows-x86_64" = [ordered]@{
+                        signature = $updaterSigText
+                        url = "$downloadBase/$($nsisInstaller.Name)"
+                      }
+                    }
+                  }
+                  $latestPath = Join-Path $outDir "latest.json"
+                  [System.IO.File]::WriteAllText($latestPath, (($latestObj | ConvertTo-Json -Depth 6) + "`n"), $utf8NoBom)
+                  Invoke-MinisignSign -KeyFile $keyFile -InputPath $latestPath -SigPath "$latestPath.minisig" -Password $pw
+                  $signedPairs.Add(@{ File = $latestPath; Sig = "$latestPath.minisig" })
+                } else {
+                  Write-Host "::warning::Tauri updater signature '$tauriSigFile' was not produced (check WHIXPI_MINISIGN_PUBKEY); omitting latest.json instead of falling back to raw .minisig."
+                }
+              }
+
+              # WHIXPI schema 1.0 ReleaseManifest (matches crates/whixpi-security/src/updater.rs).
+              $manifestAssets = New-Object System.Collections.Generic.List[object]
+              $assetSpecs = @(
+                @{ Platform = "windows-x86_64-portable"; Item = (Get-Item -LiteralPath $zipPath) },
+                @{ Platform = "windows-x86_64-cli"; Item = (Get-Item -LiteralPath $cliReleaseExe) }
+              )
+              if ($null -ne $nsisInstaller) {
+                $assetSpecs += @{ Platform = "windows-x86_64-nsis"; Item = $nsisInstaller }
+              }
+              foreach ($spec in $assetSpecs) {
+                $assetHash = (Get-FileHash -LiteralPath $spec.Item.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+                $manifestAssets.Add([ordered]@{
+                  platform = $spec.Platform
+                  url = "$downloadBase/$($spec.Item.Name)"
+                  sha256 = $assetHash
+                  bytes = [int64]$spec.Item.Length
+                })
+              }
+              $manifestObj = [ordered]@{
+                schema_version = "1.0"
+                version = $semver
+                published_at = $pubDate
+                release_url = $releaseUrl
+                notes_tr = "WHIXPI $tag surum notlari ve SHA256SUMS.txt GitHub Release sayfasinda yer alir."
+                notes_en = "WHIXPI $tag release notes and SHA256SUMS.txt are published on the GitHub Release page."
+                assets = $manifestAssets
+              }
+              $manifestPath = Join-Path $outDir "whixpi-release-manifest.json"
+              [System.IO.File]::WriteAllText($manifestPath, (($manifestObj | ConvertTo-Json -Depth 6) + "`n"), $utf8NoBom)
+              Invoke-MinisignSign -KeyFile $keyFile -InputPath $manifestPath -SigPath "$manifestPath.minisig" -Password $pw
+              $signedPairs.Add(@{ File = $manifestPath; Sig = "$manifestPath.minisig" })
+
+              # Combined SHA256SUMS.txt covering all non-signature files including manifests.
+              $sumsPath = Write-Sha256Sums -Dir $outDir
+              Invoke-MinisignSign -KeyFile $keyFile -InputPath $sumsPath -SigPath "$sumsPath.minisig" -Password $pw
+              $signedPairs.Add(@{ File = $sumsPath; Sig = "$sumsPath.minisig" })
+            } finally {
+              Remove-Item -LiteralPath $keyFile -Force -ErrorAction SilentlyContinue
+            }
+
+            if (-not [string]::IsNullOrWhiteSpace($env:WHIXPI_MINISIGN_PUBKEY)) {
+              $pubB64 = Get-MinisignPubkeyLine -Raw $env:WHIXPI_MINISIGN_PUBKEY
+              foreach ($pair in $signedPairs) {
+                minisign -V -H -P $pubB64 -m $pair.File -x $pair.Sig
+                if ($LASTEXITCODE -ne 0) {
+                  throw "minisign verification FAILED for '$($pair.File)' (exit $LASTEXITCODE)."
+                }
+              }
+              Write-Host "Verified $($signedPairs.Count) Minisign pre-hashed signatures against WHIXPI_MINISIGN_PUBKEY."
+            }
+          } else {
+            $null = Write-Sha256Sums -Dir $outDir
+            Write-Host "::warning::Minisign signature files (*.minisig), latest.json, and whixpi-release-manifest.json were NOT generated (signing secret absent)."
+          }
+
+          Get-ChildItem -LiteralPath $outDir -File | Select-Object Name, Length | Format-Table -AutoSize
+
+      - name: Upload workflow artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: whixpi-windows-release
+          path: release-dist/*
+          if-no-files-found: error
+          retention-days: 7
+
+  publish-release:
+    name: Publish draft GitHub Release
+    needs: build-windows
+    if: startsWith(github.ref, 'refs/tags/v') && (github.event_name == 'push' || inputs.dry_run != true)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Download verified release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: whixpi-windows-release
+          path: release-dist
+
+      - name: Verify SHA256SUMS.txt integrity after artifact transfer
+        working-directory: release-dist
+        shell: bash
+        run: |
+          set -euo pipefail
+          sha256sum -c SHA256SUMS.txt
+
+      - name: Create draft GitHub Release (unsigned warning banner)
+        if: needs.build-windows.outputs.unsigned_draft == 'true'
+        uses: softprops/action-gh-release@v2
+        with:
+          draft: true
+          generate_release_notes: true
+          body: |
+            > **WARNING — UNSIGNED DRAFT:** `MINISIGN_SECRET_KEY` / `TAURI_SIGNING_PRIVATE_KEY` was not configured during this build. No `.minisig` signatures, `latest.json`, or `whixpi-release-manifest.json` were generated. Do NOT publish this draft before completing offline Minisign signing.
+          files: |
+            release-dist/*
+
+      - name: Create draft GitHub Release (signed artifacts)
+        if: needs.build-windows.outputs.unsigned_draft != 'true'
+        uses: softprops/action-gh-release@v2
+        with:
+          draft: true
+          generate_release_notes: true
+          files: |
+            release-dist/*

@@ -1,0 +1,101 @@
+name: Hata Bildirimi / Bug Report
+description: WHIXPI için tekrarlanabilir bir hata bildirin (ham ses veya sansürsüz yol eklemeyin) / Report a reproducible bug (no raw audio or unredacted paths).
+title: "[bug]: "
+labels: ["bug", "needs-triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Lütfen **güvenlik açıklarını** burada açmayın; [`SECURITY.md`](../../SECURITY.md) üzerindeki özel bildirim yolunu kullanın.
+        **Gizlilik / Privacy:** Ham ses dosyası, tam kullanıcı dizini yolu, token veya özel transkript metni paylaşmayın. Yalnız sansürlenmiş tanı çıktısı ekleyin.
+
+  - type: input
+    id: version
+    attributes:
+      label: WHIXPI Sürümü / Version
+      description: "`whixpi doctor --json` çıktısındaki `version` değeri."
+      placeholder: "1.0.0 (setup / portable / source)"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: surface
+    attributes:
+      label: Kullanılan Kapı / Surface
+      options:
+        - Masaüstü Arayüzü (Tauri v2 GUI)
+        - CLI (`whixpi`)
+        - MCP Sunucusu (`whixpi mcp`)
+        - Model İndirme / Doğrulama
+        - Derleme / CI
+    validations:
+      required: true
+
+  - type: dropdown
+    id: package_type
+    attributes:
+      label: Kurulum Türü / Package Type
+      options:
+        - Windows Kurulum Paketi (`WHIXPI_1.0.0_x64-setup.exe`)
+        - Taşınabilir ZIP (`WHIXPI-v1.0.0-windows-x64-portable.zip`)
+        - Kaynaktan derleme (`build.ps1` / `cargo build`)
+        - Diğer / Other
+    validations:
+      required: false
+
+  - type: dropdown
+    id: mode
+    attributes:
+      label: İçerik Modu / Content Mode
+      options:
+        - video
+        - film
+        - music
+        - podcast
+        - Uygulanamaz / N/A
+    validations:
+      required: false
+
+  - type: input
+    id: environment
+    attributes:
+      label: Sistem ve Donanım Özeti / Environment
+      description: İşletim sistemi, CPU çekirdek sayısı, RAM, GPU/VRAM (0 VRAM CPU dahil).
+      placeholder: "Windows 11, 12 core, 32 GB RAM, CPU only (0 MiB VRAM)"
+    validations:
+      required: true
+
+  - type: textarea
+    id: repro
+    attributes:
+      label: Yeniden Üretim Adımları / Steps to Reproduce
+      placeholder: |
+        1. Şu komutu çalıştırdım / şu adımı izledim: ...
+        2. Şu girdi türü ve bayrakları kullandım: ...
+        3. Şu hata / beklenmeyen davranış oluştu: ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: Beklenen Davranış / Expected Behavior
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Sansürlenmiş Hata / Tanı Çıktısı / Redacted Logs
+      description: Yalnız sansürlenmiş log satırlarını veya çıkış kodunu (`0/2/3/4/5/130`) yapıştırın.
+      render: text
+
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Gizlilik ve Ön Kontrol / Privacy & Checks
+      options:
+        - label: Ham ses, tam yerel dosya yolu, kullanıcı adı veya belirteç paylaşmadığımı doğruladım. / No raw audio, full local paths, usernames, or tokens attached.
+          required: true
+        - label: Aynı sorunun açık issue'larda daha önce açılmadığını kontrol ettim. / I searched existing issues first.
+          required: true

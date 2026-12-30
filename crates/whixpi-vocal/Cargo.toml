@@ -1,0 +1,13 @@
+[package]
+name = "whixpi-vocal"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Optional MIT Demucs v4 vocal separation for Music mode with zero-overhead pass-through for speech modes."
+
+[lints]
+workspace = true
+
+[dependencies]
+whixpi-core.workspace = true

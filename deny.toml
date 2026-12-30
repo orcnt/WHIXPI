@@ -1,0 +1,51 @@
+[graph]
+all-features = false
+no-default-features = false
+targets = [
+    "x86_64-pc-windows-msvc",
+]
+
+[advisories]
+version = 2
+yanked = "warn"
+ignore = []
+
+[licenses]
+version = 2
+confidence-threshold = 0.8
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "MPL-2.0",
+    "Zlib",
+    "Unicode-3.0",
+    "Unicode-DFS-2016",
+    "CC0-1.0",
+    "BSL-1.0",
+    "CDLA-Permissive-2.0",
+]
+exceptions = []
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+# Required because apps/whixpi-desktop/src-tauri is excluded from the root workspace
+# and references local ../../../crates/whixpi-* crates by path without a version field.
+# All git dependencies remain strictly blocked by [sources] allow-git = [].
+allow-wildcard-paths = true
+highlight = "all"
+deny = [
+    { name = "openssl-sys", reason = "Use rustls + rustls-platform-verifier instead of OpenSSL" },
+    { name = "fs2", reason = "Unmaintained since 2018; use fs4 instead" },
+    { name = "file-rotate", reason = "Windows rename lock bug #42; use whixpi-log SanitizingRollingWriter" },
+]
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []

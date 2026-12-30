@@ -1,0 +1,15 @@
+[package]
+name = "whixpi-vad"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Voice activity detection (EnergyVad, SileroVad via ort load-dynamic) and 4-layer Turkish HallucinationShield for WHIXPI."
+
+[lints]
+workspace = true
+
+[dependencies]
+ort.workspace = true
+unicode-normalization.workspace = true
+whixpi-core.workspace = true

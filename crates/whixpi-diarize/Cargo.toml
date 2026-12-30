@@ -1,0 +1,13 @@
+[package]
+name = "whixpi-diarize"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Optional speaker diarization trait and turn-to-sentence attribution (pyannote-rs MIT ready)."
+
+[lints]
+workspace = true
+
+[dependencies]
+whixpi-core.workspace = true

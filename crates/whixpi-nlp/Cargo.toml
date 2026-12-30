@@ -1,0 +1,14 @@
+[package]
+name = "whixpi-nlp"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Turkish-aware casing, glossary replacement, conservative grammar normalization, narrow ITN, and ordinal-safe sentence splitting for WHIXPI."
+
+[lints]
+workspace = true
+
+[dependencies]
+whixpi-core.workspace = true
+unicode-normalization.workspace = true

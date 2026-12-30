@@ -1,0 +1,32 @@
+[package]
+name = "whixpi-platform"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "OS hardening, Win32 RAII guards, atomic AV-retry writes, hardware discovery, and config/security file persistence for WHIXPI."
+
+[lints]
+workspace = true
+
+[dependencies]
+directories.workspace = true
+fs4 = { workspace = true, features = ["sync"] }
+serde.workspace = true
+toml.workspace = true
+whixpi-core.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_System_ErrorReporting",
+    "Win32_System_JobObjects",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Power",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+] }
+
+[dev-dependencies]
+tempfile.workspace = true

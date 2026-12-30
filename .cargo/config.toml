@@ -1,0 +1,9 @@
+# Optional: if your repository path contains spaces on Windows, you may set
+# CARGO_TARGET_DIR in your shell (e.g. $env:CARGO_TARGET_DIR = "C:\target\whixpi").
+
+[env]
+LC_NUMERIC = "C"
+
+[target.x86_64-pc-windows-msvc]
+# Keep symbols debuggable while avoiding huge incremental stalls
+rustflags = []

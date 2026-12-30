@@ -1,0 +1,16 @@
+[package]
+name = "whixpi-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Shared domain types, content modes, DMM schema 1.0 contract, config/security models, and engine traits for WHIXPI."
+
+[lints]
+workspace = true
+
+[dependencies]
+schemars.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true

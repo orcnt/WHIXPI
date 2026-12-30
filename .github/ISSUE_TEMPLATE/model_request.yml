@@ -1,0 +1,95 @@
+name: Model Ekleme Önerisi / Model Request
+description: Lisansı ve SHA-256 özeti doğrulanmış yeni bir model önerin / Propose a new pinned model with license and SHA-256 verification.
+title: "[model]: "
+labels: ["model-catalog", "needs-triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        WHIXPI deposuna **model ağırlığı eklenmez**; yalnızca pasif tensör biçimleri (`.onnx`, `.gguf`, `.bin` vb. — `.pt`/`.pth`/`.pkl`/`.ckpt` **reddedilir**) 40 karakterlik commit SHA ve `SHA-256` ile kataloğa pinlenir. Ayrıntılar: [`MODEL_LICENSES.md`](../../MODEL_LICENSES.md).
+
+  - type: input
+    id: model_id
+    attributes:
+      label: Önerilen Model Kimliği / Proposed Model ID
+      placeholder: "ornek-asr-tr-int8"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: role
+    attributes:
+      label: Model Rolü / Role
+      options:
+        - ASR (Konuşmadan Metne)
+        - Forced Alignment (Zorunlu Hizalama)
+        - VAD (Konuşma Algılama)
+        - Vokal Ayrıştırma (Müzik Modu)
+        - Konuşmacı Ayrımı (Diarization)
+    validations:
+      required: true
+
+  - type: input
+    id: upstream_url
+    attributes:
+      label: Resmî Upstream Kaynağı ve 40 Karakter Commit SHA / Upstream URL & Commit SHA
+      description: Tam Hugging Face / GitHub repo bağlantısı ve sabitlenmiş 40 hex karakterlik commit SHA.
+      placeholder: "https://huggingface.co/org/repo @ 0123456789abcdef..."
+    validations:
+      required: true
+
+  - type: dropdown
+    id: license_badge
+    attributes:
+      label: Lisans Rozeti / License Badge
+      options:
+        - Yeşil / Green (MIT, Apache-2.0, CC-BY-4.0 vb. izin verici)
+        - Sarı / Yellow (ek upstream koşullu — açık kullanıcı onayı gerektirir)
+        - Bilinmiyor / Unknown (inceleme gerekli)
+    validations:
+      required: true
+
+  - type: input
+    id: license_spdx
+    attributes:
+      label: Tam Lisans Adı / SPDX veya Upstream Lisans Bağlantısı
+      placeholder: "Apache-2.0 (https://huggingface.co/org/repo/blob/main/LICENSE)"
+    validations:
+      required: true
+
+  - type: input
+    id: artifact_format
+    attributes:
+      label: Dosya Biçimi ve Tam Bayt Boyutu / Format & Exact Byte Size
+      placeholder: "model.int8.onnx — 612345678 bytes"
+    validations:
+      required: true
+
+  - type: input
+    id: sha256
+    attributes:
+      label: SHA-256 Özeti (64 hex karakter)
+      description: Biliniyorsa doğrudan indirme sonrası hesaplanan tam SHA-256 değeri.
+      placeholder: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    validations:
+      required: true
+
+  - type: textarea
+    id: rationale
+    attributes:
+      label: Neden Eklenmeli & Sessizlik / Kalite / VRAM Notu
+      description: Türkçe/İngilizce doğruluk, 10 sn dijital sessizlik davranışı, tahmini CPU/VRAM ayak izi ve varsa referans ölçüm.
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Tedarik Zinciri Kontrolleri / Supply-Chain Checks
+      options:
+        - label: Model ağırlığı `.pt`/`.pth`/`.pkl`/`.ckpt` gibi yürütülebilir serileştirme biçimi değildir (yalnız pasif tensör). / Passive tensor format only.
+          required: true
+        - label: Upstream lisans dosyası doğrudan kaynaktan doğrulandı ve `MODEL_LICENSES.md` sınıflandırmasıyla uyumludur. / License verified directly upstream.
+          required: true
+        - label: Sessizlik halüsinasyonu varsa Silero VAD + `HallucinationShield` gereksinimi not edildi. / Silence hallucination behavior noted.
+          required: true
